@@ -1,0 +1,117 @@
+name: sorlivia
+
+services:
+  # Broker Redis para filas BullMQ, debounce (6s/+5s até 20s), mutex e agendador 24h/2h
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # RustFS (Apache 2.0): Object Storage local compatível com S3 (substitui Cloudflare R2 nos testes locais)
+  rustfs:
+    image: rustfs/rustfs:latest
+    restart: unless-stopped
+    ports:
+      - "9000:9000" # Endpoint S3 API
+      - "9001:9001" # Console Web RustFS
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-rustfsadmin}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:-rustfsadmin}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+    volumes:
+      - rustfs_data:/data
+
+  # API Fastify (Simulador WhatsApp, Painel Real, Webhooks Meta + Feed .ics revogável)
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: api
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: "3001"
+      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-simulator}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+      APP_WEB_URL: ${APP_WEB_URL:-http://localhost:3000}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:3001}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:3001/api/integrations/google/callback}
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://rustfs:9000
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-rustfsadmin}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-rustfsadmin}
+      S3_FORCE_PATH_STYLE: "true"
+      S3_MEDIA_BUCKET: ${S3_MEDIA_BUCKET:-sorlivia-media-private}
+      S3_BACKUP_BUCKET: ${S3_BACKUP_BUCKET:-sorlivia-db-backups}
+    ports:
+      - "3001:3001"
+    depends_on:
+      redis:
+        condition: service_healthy
+      rustfs:
+        condition: service_started
+
+  # Worker BullMQ (Debounce, Hold 15 min, Lembretes 24h/2h e Backup diário pg_dump -> RustFS/S3)
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: worker
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-simulator}
+      AI_AUTO_RELEASE_HOURS: ${AI_AUTO_RELEASE_HOURS:-24}
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://rustfs:9000
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-rustfsadmin}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-rustfsadmin}
+      S3_FORCE_PATH_STYLE: "true"
+      S3_MEDIA_BUCKET: ${S3_MEDIA_BUCKET:-sorlivia-media-private}
+      S3_BACKUP_BUCKET: ${S3_BACKUP_BUCKET:-sorlivia-db-backups}
+    depends_on:
+      redis:
+        condition: service_healthy
+      rustfs:
+        condition: service_started
+
+  # Painel Web Next.js (Simulador WhatsApp, Inbox P0/P1/P2, Agenda da Clínica e Configurações / .ics)
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: web
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:3001}
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:3001}
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+volumes:
+  redis_data:
+  rustfs_data:
