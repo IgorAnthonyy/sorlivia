@@ -13,10 +13,8 @@ Com o **Simulador WhatsApp integrado**, você consegue baixar o projeto, subir t
 3. [Testando o Sistema na Prática](#testando-o-sistema-na-prática)
 4. [Desenvolvimento Local (Sem Docker para API/Worker/Web)](#desenvolvimento-local-sem-docker-para-apiworkerweb)
 5. [Integrações Opcionais (Google Agenda e WhatsApp Oficial)](#integrações-opcionais-google-agenda-e-whatsapp-oficial)
-6. [Principais Recursos Implementados](#principais-recursos-implementados)
-7. [Arquitetura, Rotas e Filas](#arquitetura-rotas-e-filas)
-8. [Virada para Produção e Checklist de Segurança](#virada-para-produção-e-checklist-de-segurança)
-9. [Solução de Problemas Comuns](#solução-de-problemas-comuns)
+6. [Principais Recursos](#principais-recursos)
+7. [Estrutura do Projeto](#estrutura-do-projeto)
 
 ---
 
@@ -209,110 +207,28 @@ Quando quiser migrar do Simulador para o WhatsApp oficial:
 
 ---
 
-## Principais Recursos Implementados
+## Principais Recursos
 
-### 1. Atendimento Inteligente 24h com Guardrails em 3 Camadas
-- **IA (`OpenAI gpt-4o-mini`) + Áudio (`Groq Whisper Large v3 Turbo` com fallback OpenAI):** consulta horários livres reais, executa pré-reserva (`HOLD` de 15 min), confirmação (`CONFIRMADO`), remarcação e cancelamento.
-- **Fonte única de preços (`Serviços & Preços`):** cada clínica cadastra seus serviços com **preço mínimo**; a IA responde sempre com transparência (*"a partir de R$ X, sujeito à avaliação clínica presencial"*) e nunca oferece *"avaliação grátis"* (CFO).
-- **Blindagem contra Prompt Injection e fora de escopo em 3 camadas:**
-  1. `ScopeAndInjectionGuardrail` bloqueia tentativas de *jailbreak*, SQL e programação antes de chamar a LLM (custo zero).
-  2. Prompt de sistema com trava rígida de domínio odontológico.
-  3. `CfoOutputGuardrail` bloqueia oferta gratuita, diagnósticos, prescrições, código markdown, SQL e vazamento de nomes internos de ferramentas.
-- **Transbordo Determinístico (`P0 / P1 / P2`) e `OPT_OUT`:** urgências clínicas (`P0`) pausam a IA e exibem telefone de urgência; fotos/exames (`P1`) vão ao cofre S3 privado sem nunca tocar a IA; áudios inaudíveis repetidos (`P2`) acionam humano; `"PARAR"` ativa `opt_out` imediato.
-
-### 2. Agenda Multi-Profissional + Google Agenda 2 Vias + Feed `.ics`
-- **Zero Double Booking físico no banco:** `Exclusion Constraint` (`appointments_no_overlap_active` com `btree_gist`) impede sobreposição por dentista em status `HOLD` ou `CONFIRMADO`.
-- **Google Agenda 2 vias por clínica (`clinic_google_integrations`):** eventos da Google Agenda bloqueiam horários na busca da IA; agendamentos confirmados/remarcados/cancelados são refletidos no Google Agenda; e a sincronização reversa (botão **Sincronizar** + job automático a cada 5 min) aplica na Sorlivia cancelamentos e mudanças feitas diretamente no Google.
-- **Feed `.ics` revogável por dentista:** `GET /api/calendar-feed/:token.ics` somente leitura com rotação de token em 1 clique.
-
-### 3. Micro-SaaS Multi-Clínica (RBAC + Anti-IDOR + Páginas Legais)
-- **Autenticação HMAC-SHA256 (24h):** emitida em `POST /api/auth/login` e validada em tempo constante (`crypto.timingSafeEqual`).
-- **Perfis separados:** `SORLIVIA_ADMIN` gerencia todas as clínicas e usuários; `CLINIC_MANAGER` acessa estritamente a própria clínica (isolamento via guard de rota no frontend + validação `403` anti-IDOR por `:id` no backend + RLS no PostgreSQL).
-- **Páginas Legais Públicas (LGPD / CFO / Meta / Google):** `/privacidade`, `/termos` e `/cookies` acessíveis sem login.
+- **Atendimento 24h com IA, Áudio e Guardrails (CFO + LGPD):** responde pacientes em português natural (`OpenAI gpt-4o-mini`), transcreve áudios (`Groq Whisper` com fallback OpenAI), consulta horários livres reais, realiza pré-reserva (`HOLD`), confirmação, remarcação e cancelamento, com bloqueio de prompt injection, sem diagnósticos nem oferta de avaliação gratuita.
+- **Transbordo Humano (`P0 / P1 / P2`) e `OPT_OUT`:** urgências clínicas (`P0`) pausam a IA e exibem o telefone de emergência; fotos e exames (`P1`) vão direto para o cofre S3 privado sem passar pela IA; enviar *"PARAR"* descadastra imediatamente o paciente.
+- **Agenda Multi-Profissional + Google Agenda 2 Vias + Feed `.ics`:** trava física anti-double-booking no PostgreSQL, sincronização bidirecional com a Google Agenda por clínica e link `.ics` revogável por dentista.
+- **Micro-SaaS Multi-Clínica:** separação entre Administrador da Plataforma e Gestor da Clínica com isolamento estrito de dados por clínica, além de páginas legais públicas (`/privacidade`, `/termos` e `/cookies`).
 
 ---
 
-## Arquitetura, Rotas e Filas
-
-### Estrutura do Monorepo (6 Workspaces)
+## Estrutura do Projeto
 
 ```text
 sorlivia/
 ├── packages/
-│   ├── core/          # Domínio, Ports, DTOs, Guardrails (CFO, Clínico, Escopo/Injection),
-│   │                  # Máquina de Estados (ConversationOrchestrator) e Feed .ics
-│   ├── db/            # Schema Drizzle ORM (12 tabelas + enums), Migrations SQL (0001 e 0002) e Seed
-│   └── adapters/      # InternalCalendarAdapter, GoogleCalendarService, OpenAiLlmAdapter,
-│                      # GroqSttAdapter, S3MediaVaultAdapter, Meta/SimulatedWhatsappAdapter,
-│                      # BullMqAppointmentScheduler, PhoneCryptoService e ConversationPipelineService
+│   ├── core/          # Regras de domínio, guardrails (CFO/clínico/escopo) e máquina de estados
+│   ├── db/            # Schema Drizzle ORM, migrations SQL (0001 e 0002) e seed inicial
+│   └── adapters/      # Integrações (OpenAI, Groq, Google Agenda, WhatsApp/Simulador, S3 e filas)
 ├── apps/
-│   ├── api/           # API Fastify (:3001) com Auth HMAC, RBAC/Anti-IDOR, paginação SQL,
-│   │                  # Google OAuth2, Webhooks Meta (HMAC rawBody), Simulador e Feed .ics
-│   ├── worker/        # Worker BullMQ com 7 filas e backup diário pg_dump (PostgreSQL 17) -> S3
-│   └── web/           # Painel Web Next.js 14 App Router (:3000) com 15 rotas
-├── Dockerfile         # Build multi-stage (targets: api, worker com postgresql17-client, web)
-├── docker-compose.yml # Orquestração local (redis, rustfs, api, worker, web)
-└── .env.example       # Modelo documentado de variáveis de ambiente
+│   ├── api/           # API Fastify (:3001)
+│   ├── worker/        # Worker BullMQ (processamento assíncrono, lembretes, sync e backup)
+│   └── web/           # Painel Web Next.js 14 App Router (:3000)
+├── Dockerfile         # Build multi-stage (api, worker e web)
+├── docker-compose.yml # Orquestração local (redis, rustfs, api, worker e web)
+└── .env.example       # Modelo de variáveis de ambiente
 ```
-
-### Mapa de Rotas Web (`http://localhost:3000`)
-
-| Rota | Perfil permitido | Finalidade |
-| :--- | :--- | :--- |
-| `/` | Qualquer | Redireciona automaticamente para `/login`, `/admin/clinicas` ou `/clinica/[id]/inbox` |
-| `/login` | Público | Tela de login com links legais no rodapé |
-| `/privacidade`, `/termos`, `/cookies` | Público | Páginas legais públicas (LGPD, CFO e cookies) |
-| `/admin/clinicas`, `/admin/usuarios` | `SORLIVIA_ADMIN` | Gestão global de clínicas e usuários da plataforma |
-| `/clinica/[clinicId]/inbox` | Dono da clínica / Admin | Fila priorizada `P0/P1/P2`, **Assumir / Devolver IA** e chat humano |
-| `/clinica/[clinicId]/agenda` | Dono da clínica / Admin | Agenda unificada (Sorlivia + Google Agenda) com botão **Sincronizar** |
-| `/clinica/[clinicId]/simulador` | Dono da clínica / Admin | Chat Simulador WhatsApp (texto, áudio, foto clínica e atalhos) |
-| `/clinica/[clinicId]/servicos` | Dono da clínica / Admin | Catálogo de Serviços & Preços mínimos (fonte única da IA) |
-| `/clinica/[clinicId]/doutores` | Dono da clínica / Admin | Dentistas, especialidades, duração e link `.ics` revogável |
-| `/clinica/[clinicId]/horarios` | Dono da clínica / Admin | Grade semanal por dentista e bloqueios/feriados |
-| `/clinica/[clinicId]/configuracoes` | Dono da clínica / Admin | Dados CFO/LGPD, IDs Meta WhatsApp e conexão OAuth2 Google Agenda |
-
-### Principais Endpoints da API (`http://localhost:3001`)
-
-| Grupo | Endpoints principais | Proteção |
-| :--- | :--- | :--- |
-| **Saúde & Público** | `GET /health`, `GET /api/calendar-feed/:token.ics` | Público / Token `.ics` revogável |
-| **Meta Webhook** | `GET /webhooks/meta`, `POST /webhooks/meta` | Verify token + `X-Hub-Signature-256` (`rawBody`) |
-| **Autenticação** | `POST /api/auth/login`, `GET /api/auth/me` | Senha `scrypt` / `Bearer` HMAC-SHA256 |
-| **Admin & Clínica** | `/api/admin/{clinics,users}`, `/api/admin/clinics/:clinicId/{services,professionals,schedule-blocks}`, `/api/admin/{services,professionals,availability-rules,schedule-blocks}/:id`, `POST /api/admin/professionals/:id/rotate-ics-token` | RBAC + Anti-IDOR + paginação SQL (`?page=&pageSize=`) |
-| **Painel Operacional** | `GET /api/panel/{inbox,appointments,professionals}`, `POST /api/panel/conversations/:id/{takeover,release,reply}` | RBAC + Anti-IDOR por `clinicId` |
-| **Google Agenda** | `GET /api/integrations/google/{status,auth-url,callback,calendars,events}`, `PATCH /api/integrations/google/select-calendar`, `POST /api/integrations/google/sync`, `DELETE /api/integrations/google/disconnect` | `state` HMAC assinado + RBAC |
-| **Simulador Local** | `POST /api/simulator/messages`, `GET /api/simulator/conversations/:phone`, `POST /api/simulator/reset` | Ativo em `WHATSAPP_PROVIDER=simulator` / dev + RBAC |
-
-### As 7 Filas do Worker (`apps/worker`)
-
-| Fila BullMQ | O que faz |
-| :--- | :--- |
-| `sorlivia-webhook-ingest` | Recebe eventos do webhook Meta e acumula rajadas de mensagens no Redis. |
-| `sorlivia-debounce-dispatch` | Aguarda janela de debounce (`6s`, estendendo `+5s` até `20s`) e processa mensagens agrupadas na IA. |
-| `sorlivia-hold-expiration` | Expira automaticamente pré-reservas `HOLD` não confirmadas após 15 minutos. |
-| `sorlivia-reminders` | Envia lembretes reais antifalta 24h e 2h antes da consulta (respeitando cancelamentos, `opt_out` e idempotência). |
-| `sorlivia-ai-auto-release` | Roda a cada 15 min e destrava silenciosamente conversas pausadas sem atividade há mais de `AI_AUTO_RELEASE_HOURS` (padrão 24h). |
-| `sorlivia-google-calendar-sync` | Roda a cada 5 min e reconcilia cancelamentos/alterações feitos diretamente no Google Agenda. |
-| `sorlivia-daily-backup` | Executa `pg_dump` (PostgreSQL 17) diariamente às 03:00 (`America/Sao_Paulo`), criptografa em AES-256-GCM e envia para `S3_BACKUP_BUCKET`. |
-
----
-
-## Virada para Produção e Checklist de Segurança
-
-Antes de publicar a Sorlivia em produção, confira todos os itens abaixo:
-
-- **Defina segredos fortes e únicos no `.env` de produção:** `AUTH_SECRET`, `PII_ENCRYPTION_KEY_HEX` (64 hex), `BACKUP_ENCRYPTION_KEY_HEX` (64 hex), `META_APP_SECRET` e `META_WEBHOOK_VERIFY_TOKEN`. Nunca rode produção com os valores de exemplo ou fallbacks de desenvolvimento.
-- **Troque ou desative as credenciais demo do seed:** altere imediatamente as senhas de `admin@sorlivia.com` e `gestor@sorlivia.com` (ou remova a clínica demo) antes de abrir o painel na internet.
-- **Troque o RustFS local pelo Cloudflare R2 (sem alterar código):** atualize `S3_ENDPOINT`, `S3_REGION=auto`, `S3_ACCESS_KEY_ID` e `S3_SECRET_ACCESS_KEY` no `.env`.
-- **Configure URLs HTTPS e CORS restrito:** atualize `CORS_ORIGIN`, `APP_WEB_URL`, `NEXT_PUBLIC_API_URL` e `GOOGLE_REDIRECT_URI` para o domínio HTTPS oficial e informe `/privacidade` e `/termos` na verificação do Google e da Meta.
-- **Ative o WhatsApp oficial:** mude `WHATSAPP_PROVIDER=meta`, cadastre `Meta Phone Number ID` e `Meta WABA ID` em cada clínica e verifique a conta empresarial na Meta.
-
----
-
-## Solução de Problemas Comuns
-
-- **Erro de conexão com o Supabase no Windows/Docker (`ENETUNREACH` ou timeout IPv6):** use a string **Session pooler** (IPv4) disponível no botão **Connect** do painel do Supabase em `DATABASE_URL` e `DIRECT_DATABASE_URL`.
-- **Simulador responde que a chave da IA não está configurada:** confirme que `OPENAI_API_KEY` está preenchida no `.env` da raiz e reinicie os containers (`docker compose up -d api worker`).
-- **Erro ao conectar Google Agenda (permissão insuficiente):** na tela de consentimento do Google, marque explicitamente as caixas de acesso à **Google Agenda** (*Selecionar tudo*) para conceder o escopo `calendar.events`.
-- **Conflito de portas (`3000`, `3001`, `6379`, `9000` ou `9001` já em uso):** encerre o processo que ocupa a porta ou ajuste o mapeamento de portas no `docker-compose.yml`.
-- **Worker acusando `server version mismatch` no backup:** o Dockerfile do Worker utiliza `postgresql17-client` (compatível com PostgreSQL 17 / Supabase). Reconstrua a imagem com `docker compose up -d --build worker`.
