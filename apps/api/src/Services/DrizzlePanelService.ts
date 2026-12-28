@@ -1,4 +1,5 @@
 import { ClinicNotFoundError, type SorliviaRuntime } from '@sorlivia/adapters';
+import { DEFAULT_TIMEZONE } from '@sorlivia/core';
 import {
   and,
   appointments,
@@ -202,7 +203,10 @@ export class DrizzlePanelService implements PanelService {
       throw new PanelError('Paciente não encontrado.', 404);
     }
 
-    const isMetaProvider = process.env.WHATSAPP_PROVIDER?.trim().toLowerCase() === 'meta';
+    const resolvedProvider =
+      this.runtime.whatsappProvider ??
+      (process.env.WHATSAPP_PROVIDER?.trim().toLowerCase() === 'meta' ? 'meta' : 'simulator');
+    const isMetaProvider = resolvedProvider === 'meta';
     const metaPhoneNumberId = clinic.metaPhoneNumberId?.trim() || null;
 
     if (isMetaProvider && !metaPhoneNumberId) {
@@ -253,7 +257,7 @@ export class DrizzlePanelService implements PanelService {
   }> {
     const clinic = await this.resolveClinic(clinicId);
     if (!clinic) {
-      return { timezone: 'America/Sao_Paulo', appointments: [] };
+      return { timezone: DEFAULT_TIMEZONE, appointments: [] };
     }
 
     const rows = await this.db

@@ -1,5 +1,10 @@
 import type { Job } from 'bullmq';
 import {
+  DEFAULT_AUTO_RELEASE_HOURS,
+  resolveAutoReleaseNextState,
+  type ConversationState
+} from '@sorlivia/core';
+import {
   and,
   auditEvents,
   conversations,
@@ -19,12 +24,10 @@ export interface AiAutoReleaseResult {
   releasedIds: string[];
 }
 
-const HANDOFF_STATES = new Set(['TRANSBORDO_HUMANO', 'EM_ATENDIMENTO_HUMANO']);
-
 export function parseAutoReleaseHours(raw?: string): number {
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed <= 0) {
-    return 24;
+    return DEFAULT_AUTO_RELEASE_HOURS;
   }
   return parsed;
 }
@@ -71,7 +74,7 @@ export class AiAutoReleaseProcessor {
     const releasedIds: string[] = [];
 
     for (const conv of eligible) {
-      const nextState = HANDOFF_STATES.has(conv.state) ? 'ENCERRADO_INATIVIDADE' : conv.state;
+      const nextState = resolveAutoReleaseNextState(conv.state as ConversationState);
 
       const updated = await this.db
         .update(conversations)

@@ -17,6 +17,7 @@
     "seed": "tsx src/seed.ts"
   },
   "dependencies": {
+    "@sorlivia/core": "0.1.0",
     "dotenv": "^16.4.7",
     "drizzle-orm": "^0.38.3",
     "postgres": "^3.4.5"

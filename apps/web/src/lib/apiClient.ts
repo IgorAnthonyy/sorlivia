@@ -12,21 +12,23 @@ export function getAuthToken(): string | null {
   }
 }
 
-export function setAuthToken(token: string): void {
-  if (typeof window === 'undefined') return;
+export function setAuthToken(token: string): boolean {
+  if (typeof window === 'undefined') return false;
   try {
     window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    return true;
   } catch {
-    // noop
+    return false;
   }
 }
 
-export function clearAuthToken(): void {
-  if (typeof window === 'undefined') return;
+export function clearAuthToken(): boolean {
+  if (typeof window === 'undefined') return false;
   try {
     window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    return true;
   } catch {
-    // noop
+    return false;
   }
 }
 

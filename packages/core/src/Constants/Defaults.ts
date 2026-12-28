@@ -1,0 +1,9 @@
+export const DEFAULT_TIMEZONE = 'America/Sao_Paulo';
+export const HOLD_DURATION_MINUTES = 15;
+export const GOOGLE_SYNC_INTERVAL_MS = 5 * 60 * 1000;
+export const MAX_JSON_BODY_BYTES = 15 * 1024 * 1024;
+export const RESCHEDULE_DRIFT_TOLERANCE_SECONDS = 60;
+export const DEFAULT_SLOT_SEARCH_LIMIT = 12;
+export const DAY_SLOT_SEARCH_LIMIT = 24;
+export const DEFAULT_AUTO_RELEASE_HOURS = 24;
+export const DEFAULT_AUTH_TOKEN_TTL_SECONDS = 24 * 60 * 60;

@@ -1,4 +1,4 @@
-import type { AppUserRole } from '@sorlivia/db';
+import type { AppUserRole } from '@sorlivia/core';
 
 export interface AuthUserClaims {
   userId: string;

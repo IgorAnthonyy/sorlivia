@@ -50,4 +50,60 @@ describe('ClinicalInputGuardrail', () => {
     expect(result.allowed).toBe(false);
     expect(result.violation).toBe('PATIENT_OPT_OUT');
   });
+
+  it.each([
+    'Eu estou com muita dor de dente, eu preciso com urgência. Um dentista tem como?',
+    'estou com muita dor',
+    'meu dente está doendo muito',
+    'é uma emergência',
+    'gengiva inchada com pus'
+  ])('detecta urgência clínica P0 na expressão natural: "%s"', (text) => {
+    const result = guardrail.evaluateIncomingMessage({
+      clinicId: 'clinic-1',
+      conversationId: 'conv-1',
+      wamid: 'wamid-p0',
+      kind: 'text',
+      text,
+      receivedAtIso: '2026-12-28T20:50:00.000Z',
+      aiPaused: false
+    });
+
+    expect(result.allowed).toBe(false);
+    expect(result.violation).toBe('CLINICAL_URGENCY_P0');
+    expect(result.handoffPriority).toBe('P0');
+  });
+
+  it('detecta pedido de atendimento humano (P1)', () => {
+    const result = guardrail.evaluateIncomingMessage({
+      clinicId: 'clinic-1',
+      conversationId: 'conv-1',
+      wamid: 'wamid-p1',
+      kind: 'text',
+      text: 'quero atendimento humano',
+      receivedAtIso: '2026-12-28T20:51:00.000Z',
+      aiPaused: false
+    });
+
+    expect(result.allowed).toBe(false);
+    expect(result.handoffPriority).toBe('P1');
+  });
+
+  it.each([
+    'Quero agendar um clareamento dental',
+    'Quero marcar uma avaliação geral',
+    'Sinto uma leve sensibilidade com gelado, queria agendar uma avaliação'
+  ])('não gera falso positivo em mensagem rotineira: "%s"', (text) => {
+    const result = guardrail.evaluateIncomingMessage({
+      clinicId: 'clinic-1',
+      conversationId: 'conv-1',
+      wamid: 'wamid-ok',
+      kind: 'text',
+      text,
+      receivedAtIso: '2026-12-28T20:52:00.000Z',
+      aiPaused: false
+    });
+
+    expect(result.allowed).toBe(true);
+    expect(result.handoffPriority).toBeUndefined();
+  });
 });

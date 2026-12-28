@@ -24,14 +24,14 @@ A **Sorlivia** é uma plataforma **Micro-SaaS multi-clínica** de **atendimento 
 
 | Workspace | Caminho | Responsabilidade |
 | --- | --- | --- |
-| `@sorlivia/core` | `packages/core` | Domínio, DTOs, Ports (Interfaces), Guardrails (`ScopeAndInjectionGuardrail`, `ClinicalUrgencyGuardrail`, `CfoOutputGuardrail`), máquina de estados (`ConversationOrchestrator`) e gerador de feed `.ics`. |
-| `@sorlivia/db` | `packages/db` | Schema Drizzle ORM (12 tabelas + enums), migrations SQL (`0001` e `0002`), hash de senhas e seed idempotente. |
-| `@sorlivia/adapters` | `packages/adapters` | `InternalCalendarAdapter`, `GoogleCalendarService`, `OpenAiLlmAdapter`, `GroqSttAdapter`, `S3MediaVaultAdapter`, `MetaWhatsappAdapter`, `SimulatedWhatsappAdapter`, `PhoneCryptoService`, `ConversationPipelineService`. |
-| `@sorlivia/api` | `apps/api` | API Fastify (`:3001`) com 8 módulos de rotas, auth HMAC-SHA256, RBAC, anti-IDOR e paginação SQL. |
+| `@sorlivia/core` | `packages/core` | Domínio (`AppUserRole`, Value Objects `ClinicSlug`/`TimeHHMM`/`PhoneNumber`), constantes (`Defaults`, `PgErrorCodes`), erro base (`AppError`), DTOs, Ports (`LlmPort`, `ExternalCalendarSyncPort`, `CalendarPort`, `WhatsappPort`, `SttPort`, `MediaVaultPort`, `AppointmentJobSchedulerPort`), Guardrails, máquina de estados (`ConversationOrchestrator`, `ConversationLifecyclePolicy`), cálculo puro de agenda (`SpecialtyMatcher`, `SlotAvailabilityCalculator`) e gerador `.ics`. |
+| `@sorlivia/db` | `packages/db` | Schema Drizzle ORM (12 tabelas + enums, reexportando `AppUserRole` de `@sorlivia/core`), migrations SQL (`0001` e `0002`), hash de senhas e seed idempotente. |
+| `@sorlivia/adapters` | `packages/adapters` | `InternalCalendarAdapter`, módulo Google Calendar (`GoogleCalendarService`, `GoogleOAuthClient`, `GoogleCalendarApiClient`, `GoogleAppointmentReconciler`), pipeline modular (`ConversationPipelineService`, `InboundMediaProcessor`, `ConversationContextBuilder`, `CalendarToolRegistry`), `OpenAiLlmAdapter`, `GroqSttAdapter`, `S3MediaVaultAdapter`, `MetaWhatsappAdapter`, `SimulatedWhatsappAdapter`, `AesGcmCipherService` (fail-fast em produção), `PhoneCryptoService` e `BullMqAppointmentScheduler`. |
+| `@sorlivia/api` | `apps/api` | API Fastify (`:3001`) com error handler global (`AppError` + PG), 8 módulos de rotas (com `AdminRoutes` modularizado em 5 sub-rotas e 6 serviços/interfaces segregados sob `Services/Admin/` e `Interfaces/Admin/`), auth HMAC-SHA256 (`AuthTokenService` fail-fast em produção), RBAC, anti-IDOR e paginação SQL. |
 | `@sorlivia/worker` | `apps/worker` | Worker BullMQ + Redis com 7 filas (debounce, expiração de HOLD, lembretes, destravamento silencioso da IA, sincronização reversa do Google Agenda e backup diário). |
-| `@sorlivia/web` | `apps/web` | Painel Next.js App Router (`:3000`) com 15 rotas, app-shell fixo, tabelas em largura total paginadas no backend, modais de criar/editar, `ConfirmDeleteModal`, `RowActionsMenu` (`...`) e skeleton loaders. |
+| `@sorlivia/web` | `apps/web` | Painel Next.js App Router (`:3000`) com 15 rotas, app-shell fixo, custom hooks de estado/API/paginação (`src/hooks/`), helpers centralizados (`src/lib/formatters.ts`), subcomponentes modulares por domínio (tabelas full-width paginadas no backend, modais de criar/editar, `ConfirmDeleteModal`, `RowActionsMenu`, `FeedbackBanner`, skeleton loaders). |
 
-### Comandos Oficiais (executar na raiz `C:\study\projetos igor\sorlivia`)
+### Comandos Oficiais (executar na raiz do repositório)
 
 ```powershell
 nvm use 20.19.6

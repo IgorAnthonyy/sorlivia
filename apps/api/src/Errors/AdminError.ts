@@ -1,9 +1,7 @@
-export class AdminError extends Error {
-  public readonly statusCode: number;
+import { AppError } from '@sorlivia/core';
 
-  constructor(message: string, statusCode = 400) {
-    super(message);
-    this.name = 'AdminError';
-    this.statusCode = statusCode;
+export class AdminError extends AppError {
+  constructor(message: string, statusCode = 400, code = 'ADMIN_ERROR') {
+    super(message, statusCode, code);
   }
 }

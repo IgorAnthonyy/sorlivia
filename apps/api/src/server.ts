@@ -1,4 +1,5 @@
 import cors from '@fastify/cors';
+import { AppError, MAX_JSON_BODY_BYTES, extractPgErrorCode } from '@sorlivia/core';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { AuthUserClaims } from './Dtos/AuthUserDto.js';
 import type { AdminManagementService } from './Interfaces/AdminManagementService.js';
@@ -47,7 +48,7 @@ export async function buildServer(options: BuildServerOptions): Promise<FastifyI
   const tokenService = options.authTokenService ?? new AuthTokenService();
 
   const app = Fastify({
-    bodyLimit: 15 * 1024 * 1024,
+    bodyLimit: MAX_JSON_BODY_BYTES,
     logger: {
       level: options.loggerLevel ?? 'info',
       redact: {
@@ -80,6 +81,30 @@ export async function buildServer(options: BuildServerOptions): Promise<FastifyI
     } catch (error) {
       done(error as Error);
     }
+  });
+
+  app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof AppError) {
+      return reply.code(error.statusCode).send({ error: error.message });
+    }
+    const pgCode = extractPgErrorCode(error);
+    if (pgCode === '22P02') {
+      return reply.code(400).send({ error: 'Identificador inválido.' });
+    }
+    if (pgCode === '23503') {
+      return reply.code(400).send({ error: 'Referência vinculada não encontrada.' });
+    }
+    const fastifyErr = error as { statusCode?: number; message?: string };
+    if (
+      typeof fastifyErr.statusCode === 'number' &&
+      fastifyErr.statusCode >= 400 &&
+      fastifyErr.statusCode < 500
+    ) {
+      return reply.code(fastifyErr.statusCode).send({
+        error: fastifyErr.message ?? 'Requisição inválida.'
+      });
+    }
+    return reply.code(500).send({ error: 'Erro interno na operação.' });
   });
 
   await registerHealthRoutes(app);

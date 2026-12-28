@@ -1,5 +1,11 @@
 import type { PhoneCryptoService } from '@sorlivia/adapters';
-import type { WhatsappPort } from '@sorlivia/core';
+import {
+  DEFAULT_TIMEZONE,
+  evaluateReminderEligibility,
+  type AppointmentStatus,
+  type ReminderKind,
+  type WhatsappPort
+} from '@sorlivia/core';
 import {
   and,
   appointments,
@@ -19,7 +25,7 @@ import { DateTime } from 'luxon';
 export interface ReminderJobData {
   clinicId: string;
   appointmentId: string;
-  kind: 'REMINDER_24H' | 'REMINDER_2H' | 'NO_CONFIRMATION_ALERT_1H';
+  kind: ReminderKind;
 }
 
 export interface ReminderProcessorDeps {
@@ -52,11 +58,10 @@ export class ReminderProcessor {
   public async handle(job: Job<ReminderJobData>): Promise<ReminderExecutionResult> {
     const { clinicId, appointmentId, kind } = job.data;
 
-    if (kind !== 'REMINDER_24H' && kind !== 'REMINDER_2H') {
-      return { sent: false, reason: 'unsupported_kind' };
-    }
-
     if (!this.deps.db || !this.deps.whatsapp || !this.deps.phoneCrypto) {
+      if (kind !== 'REMINDER_24H' && kind !== 'REMINDER_2H') {
+        return { sent: false, reason: 'unsupported_kind' };
+      }
       return { sent: false, reason: 'unconfigured' };
     }
 
@@ -66,16 +71,16 @@ export class ReminderProcessor {
       .where(and(eq(appointments.id, appointmentId), eq(appointments.clinicId, clinicId)))
       .limit(1);
 
-    if (!appt || appt.status !== 'CONFIRMADO') {
-      return { sent: false, reason: 'not_confirmed' };
-    }
-
-    if (kind === 'REMINDER_24H' && appt.reminder24hSentAt) {
-      return { sent: false, reason: 'already_sent' };
-    }
-
-    if (kind === 'REMINDER_2H' && appt.reminder2hSentAt) {
-      return { sent: false, reason: 'already_sent' };
+    const preCheck = evaluateReminderEligibility({
+      kind,
+      appointmentStatus: (appt?.status as AppointmentStatus | undefined) ?? null,
+      reminder24hSentAt: appt?.reminder24hSentAt ?? null,
+      reminder2hSentAt: appt?.reminder2hSentAt ?? null,
+      clinicPresent: true,
+      patientPresent: true
+    });
+    if (!preCheck.eligible || !appt) {
+      return { sent: false, reason: preCheck.reason };
     }
 
     const [[clinic], [patient], [professional], [conversation]] = await Promise.all([
@@ -96,15 +101,20 @@ export class ReminderProcessor {
         .limit(1)
     ]);
 
-    if (!clinic || !patient || patient.optOut) {
-      return { sent: false, reason: 'opt_out_or_missing' };
+    const fullCheck = evaluateReminderEligibility({
+      kind,
+      appointmentStatus: appt.status as AppointmentStatus,
+      reminder24hSentAt: appt.reminder24hSentAt,
+      reminder2hSentAt: appt.reminder2hSentAt,
+      patientOptOut: patient?.optOut,
+      clinicPresent: Boolean(clinic),
+      patientPresent: Boolean(patient)
+    });
+    if (!fullCheck.eligible || !clinic || !patient) {
+      return { sent: false, reason: fullCheck.reason };
     }
 
-    const provider =
-      this.deps.whatsappProvider ??
-      ((process.env.WHATSAPP_PROVIDER ?? 'simulator').toLowerCase() === 'meta'
-        ? 'meta'
-        : 'simulator');
+    const provider = this.deps.whatsappProvider ?? 'simulator';
 
     if (provider === 'meta' && !clinic.metaPhoneNumberId?.trim()) {
       console.warn('[Reminders] Clínica sem metaPhoneNumberId configurado para envio via Meta.');
@@ -114,7 +124,7 @@ export class ReminderProcessor {
     const phoneNumberId = clinic.metaPhoneNumberId?.trim() || 'simulator';
     const recipientPhone = this.deps.phoneCrypto.decryptPhone(patient.phoneEncrypted);
     const localStart = DateTime.fromJSDate(appt.startsAt, { zone: 'utc' })
-      .setZone(clinic.timezone || 'America/Sao_Paulo')
+      .setZone(clinic.timezone || DEFAULT_TIMEZONE)
       .setLocale('pt-BR');
     const dateLabel = localStart.toFormat('dd/MM/yyyy');
     const timeLabel = localStart.toFormat('HH:mm');

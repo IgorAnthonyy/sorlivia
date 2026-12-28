@@ -70,7 +70,6 @@ describe('GoogleCalendarService', () => {
 
     const fakeFetch = vi
       .fn()
-      // 1. Troca de code por access_token + refresh_token
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({
@@ -81,12 +80,10 @@ describe('GoogleCalendarService', () => {
             'https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/userinfo.email'
         })
       })
-      // 2. Userinfo email
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({ email: 'agenda@clinica.com.br' })
       })
-      // 3. Listagem de eventos Google Calendar v3
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({

@@ -1,11 +1,20 @@
 import { DateTime } from 'luxon';
-import type {
-  AppointmentDto,
-  AppointmentJobSchedulerPort,
-  CalendarPort,
-  HoldRequestDto,
-  HoldResultDto,
-  TimeSlotDto
+import {
+  DEFAULT_SLOT_SEARCH_LIMIT,
+  DEFAULT_TIMEZONE,
+  HOLD_DURATION_MINUTES,
+  PgErrorCodes,
+  computeAvailableSlots,
+  extractPgErrorCode,
+  isSlotWithinScheduleAndFree,
+  matchesSpecialty,
+  type AppointmentDto,
+  type AppointmentJobSchedulerPort,
+  type CalendarPort,
+  type ExternalCalendarSyncPort,
+  type HoldRequestDto,
+  type HoldResultDto,
+  type TimeSlotDto
 } from '@sorlivia/core';
 import {
   and,
@@ -22,150 +31,16 @@ import {
   type SorliviaDb
 } from '@sorlivia/db';
 import { SlotConflictError } from '../Errors/SlotConflictError.js';
-import type { GoogleCalendarService } from './GoogleCalendarService.js';
 
-const SPECIALTY_STOPWORDS = new Set([
-  'a',
-  'as',
-  'avaliacao',
-  'clinica',
-  'clinico',
-  'com',
-  'consulta',
-  'da',
-  'das',
-  'de',
-  'dental',
-  'dentaria',
-  'dentarias',
-  'dentario',
-  'dentarios',
-  'do',
-  'dos',
-  'e',
-  'em',
-  'geral',
-  'o',
-  'odontologica',
-  'odontologico',
-  'os',
-  'para',
-  'por',
-  'procedimento',
-  'tratamento'
-]);
+export { matchesSpecialty } from '@sorlivia/core';
 
-function normalizeSpecialtyText(value: string): string {
-  return value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}
-
-function extractSignificantTokens(normalized: string): string[] {
-  if (!normalized) return [];
-  return normalized
-    .split(/\s+/)
-    .filter((token) => token.length >= 3 && !SPECIALTY_STOPWORDS.has(token));
-}
-
-function buildTokenForms(token: string): string[] {
-  const forms = new Set<string>([token]);
-  if (token.length >= 4 && token.endsWith('s')) {
-    forms.add(token.slice(0, -1));
-  }
-  if (token.length >= 5 && token.endsWith('es')) {
-    forms.add(token.slice(0, -2));
-  }
-  if (token.length >= 6 && token.endsWith('oes')) {
-    forms.add(`${token.slice(0, -3)}ao`);
-  }
-  return Array.from(forms);
-}
-
-function tokensMatch(tokenA: string, tokenB: string): boolean {
-  const formsA = buildTokenForms(tokenA);
-  const formsB = buildTokenForms(tokenB);
-  for (const a of formsA) {
-    for (const b of formsB) {
-      if (a === b) return true;
-      if (a.length >= 4 && b.length >= 4 && (a.startsWith(b) || b.startsWith(a))) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-export function matchesSpecialty(professionalSpecialty: string, requestedSpecialty: string): boolean {
-  const normProf = normalizeSpecialtyText(professionalSpecialty);
-  const normReq = normalizeSpecialtyText(requestedSpecialty);
-  if (!normProf || !normReq) return false;
-  if (normProf === normReq) return true;
-
-  const reqTokens = extractSignificantTokens(normReq);
-  const profTokens = extractSignificantTokens(normProf);
-
-  if (reqTokens.length > 0 && profTokens.length > 0) {
-    return reqTokens.some((rt) => profTokens.some((pt) => tokensMatch(rt, pt)));
-  }
-
-  if (reqTokens.length === 0) {
-    return normProf.includes(normReq) || normReq.includes(normProf);
-  }
-
-  return false;
-}
-
-function selectBalancedSlots(
-  candidates: TimeSlotDto[],
-  limit: number,
-  timezone: string
-): TimeSlotDto[] {
-  if (candidates.length <= limit) {
-    return candidates;
-  }
-
-  const buckets = new Map<string, TimeSlotDto[]>();
-  for (const slot of candidates) {
-    const dayKey = DateTime.fromISO(slot.startsAtIso, { zone: 'utc' })
-      .setZone(timezone)
-      .toFormat('yyyy-MM-dd');
-    const bucketKey = `${dayKey}|${slot.periodLabel}|${slot.professionalId}`;
-    const list = buckets.get(bucketKey);
-    if (list) {
-      list.push(slot);
-    } else {
-      buckets.set(bucketKey, [slot]);
-    }
-  }
-
-  const bucketLists = Array.from(buckets.values());
-  const selected: TimeSlotDto[] = [];
-  let round = 0;
-
-  while (selected.length < limit) {
-    let addedInRound = false;
-    for (const list of bucketLists) {
-      if (round < list.length) {
-        selected.push(list[round]);
-        addedInRound = true;
-        if (selected.length >= limit) break;
-      }
-    }
-    if (!addedInRound) break;
-    round += 1;
-  }
-
-  return selected.sort((a, b) => Date.parse(a.startsAtIso) - Date.parse(b.startsAtIso));
-}
+const INVALID_SLOT_MESSAGE =
+  'Horário fora do expediente do profissional ou bloqueado. Copie exatamente startsAtIso e endsAtIso retornados por list_available_slots sem alterar o fuso horário.';
 
 export class InternalCalendarAdapter implements CalendarPort {
   constructor(
     private readonly db: SorliviaDb,
-    private readonly googleCalendar?: GoogleCalendarService,
+    private readonly externalCalendar?: ExternalCalendarSyncPort,
     private readonly jobScheduler?: AppointmentJobSchedulerPort
   ) {}
 
@@ -178,8 +53,6 @@ export class InternalCalendarAdapter implements CalendarPort {
     timezone: string;
     limit?: number;
   }): Promise<TimeSlotDto[]> {
-    const limit = params.limit ?? 12;
-    const maxCandidates = Math.max(limit * 8, 80);
     const fromUtc = DateTime.fromISO(params.fromIso, { zone: 'utc' });
     const toUtc = DateTime.fromISO(params.toIso, { zone: 'utc' });
     const nowUtc = DateTime.utc();
@@ -212,7 +85,7 @@ export class InternalCalendarAdapter implements CalendarPort {
 
     const profIds = candidateProfessionals.map((p) => p.id);
 
-    const [rules, blocks, existingAppointments, googleBusyIntervals] = await Promise.all([
+    const [rules, blocks, existingAppointments, externalBusyIntervals] = await Promise.all([
       this.db
         .select()
         .from(availabilityRules)
@@ -246,100 +119,56 @@ export class InternalCalendarAdapter implements CalendarPort {
             gt(appointments.endsAt, fromUtc.toJSDate())
           )
         ),
-      this.googleCalendar
-        ? this.googleCalendar
+      this.externalCalendar
+        ? this.externalCalendar
             .listBusyIntervals(params.clinicId, fromUtc.toISO()!, toUtc.toISO()!)
             .catch(() => [])
         : Promise.resolve([])
     ]);
 
-    const activeBusyAppointments = existingAppointments.filter((appt) => {
-      if (appt.status === 'CONFIRMADO') {
-        return true;
-      }
-      return appt.holdExpiresAt ? appt.holdExpiresAt.getTime() > nowUtc.toMillis() : true;
-    });
-
-    const slots: TimeSlotDto[] = [];
-    const startDayLocal = fromUtc.setZone(params.timezone).startOf('day');
-    const endDayLocal = toUtc.setZone(params.timezone).endOf('day');
-
-    for (
-      let cursorDay = startDayLocal;
-      cursorDay <= endDayLocal && slots.length < maxCandidates;
-      cursorDay = cursorDay.plus({ days: 1 })
-    ) {
-      const schemaDow = cursorDay.weekday === 7 ? 0 : cursorDay.weekday;
-
-      for (const prof of candidateProfessionals) {
-        if (slots.length >= maxCandidates) break;
-
-        const profRules = rules.filter(
-          (r) => r.professionalId === prof.id && r.dayOfWeek === schemaDow
-        );
-
-        for (const rule of profRules) {
-          if (slots.length >= maxCandidates) break;
-
-          const [startH, startM] = rule.startTimeLocal.split(':').map(Number);
-          const [endH, endM] = rule.endTimeLocal.split(':').map(Number);
-
-          let slotStartLocal = cursorDay.set({ hour: startH, minute: startM, second: 0, millisecond: 0 });
-          const ruleEndLocal = cursorDay.set({ hour: endH, minute: endM, second: 0, millisecond: 0 });
-
-          while (
-            slotStartLocal.plus({ minutes: prof.defaultEvaluationMinutes }) <= ruleEndLocal &&
-            slots.length < maxCandidates
-          ) {
-            const slotEndLocal = slotStartLocal.plus({ minutes: prof.defaultEvaluationMinutes });
-            const slotStartUtc = slotStartLocal.toUTC();
-            const slotEndUtc = slotEndLocal.toUTC();
-
-            const isFuture = slotStartUtc >= fromUtc && slotStartUtc > nowUtc.plus({ minutes: 15 });
-
-            const overlapsBlock = blocks.some(
-              (b) =>
-                b.professionalId === prof.id &&
-                b.startsAt.getTime() < slotEndUtc.toMillis() &&
-                b.endsAt.getTime() > slotStartUtc.toMillis()
-            );
-
-            const overlapsAppt = activeBusyAppointments.some(
-              (a) =>
-                a.professionalId === prof.id &&
-                a.startsAt.getTime() < slotEndUtc.toMillis() &&
-                a.endsAt.getTime() > slotStartUtc.toMillis()
-            );
-
-            const overlapsGoogle = googleBusyIntervals.some(
-              (g) => g.startsAtMs < slotEndUtc.toMillis() && g.endsAtMs > slotStartUtc.toMillis()
-            );
-
-            if (isFuture && !overlapsBlock && !overlapsAppt && !overlapsGoogle) {
-              const hour = slotStartLocal.hour;
-              const periodLabel = hour < 12 ? 'manha' : hour < 18 ? 'tarde' : 'noite';
-
-              slots.push({
-                professionalId: prof.id,
-                professionalName: prof.name,
-                specialty: params.specialty?.trim() || 'Avaliação Geral',
-                startsAtIso: slotStartUtc.toISO()!,
-                endsAtIso: slotEndUtc.toISO()!,
-                periodLabel
-              });
-            }
-
-            slotStartLocal = slotEndLocal;
-          }
+    const activeBusyAppointments = existingAppointments
+      .filter((appt) => {
+        if (appt.status === 'CONFIRMADO') {
+          return true;
         }
-      }
-    }
+        return appt.holdExpiresAt ? appt.holdExpiresAt.getTime() > nowUtc.toMillis() : true;
+      })
+      .map((appt) => ({
+        professionalId: appt.professionalId,
+        startsAtMs: appt.startsAt.getTime(),
+        endsAtMs: appt.endsAt.getTime()
+      }));
 
-    return selectBalancedSlots(slots, limit, params.timezone);
+    return computeAvailableSlots({
+      professionals: candidateProfessionals.map((p) => ({
+        id: p.id,
+        name: p.name,
+        defaultEvaluationMinutes: p.defaultEvaluationMinutes
+      })),
+      rules: rules.map((r) => ({
+        professionalId: r.professionalId,
+        dayOfWeek: r.dayOfWeek,
+        startTimeLocal: r.startTimeLocal,
+        endTimeLocal: r.endTimeLocal
+      })),
+      blocks: blocks.map((b) => ({
+        professionalId: b.professionalId,
+        startsAtMs: b.startsAt.getTime(),
+        endsAtMs: b.endsAt.getTime()
+      })),
+      busyAppointments: activeBusyAppointments,
+      externalBusyIntervals,
+      fromIso: params.fromIso,
+      toIso: params.toIso,
+      timezone: params.timezone,
+      specialty: params.specialty,
+      limit: params.limit ?? DEFAULT_SLOT_SEARCH_LIMIT,
+      nowUtc
+    });
   }
 
   public async createHold(request: HoldRequestDto): Promise<HoldResultDto> {
-    const holdMinutes = request.holdMinutes ?? 15;
+    const holdMinutes = request.holdMinutes ?? HOLD_DURATION_MINUTES;
     const startsAt = new Date(request.startsAtIso);
     const endsAt = new Date(request.endsAtIso);
 
@@ -349,12 +178,10 @@ export class InternalCalendarAdapter implements CalendarPort {
       endsAt <= startsAt ||
       startsAt.getTime() <= Date.now()
     ) {
-      throw new SlotConflictError(
-        'Horário fora do expediente do profissional ou bloqueado. Copie exatamente startsAtIso e endsAtIso retornados por list_available_slots sem alterar o fuso horário.'
-      );
+      throw new SlotConflictError(INVALID_SLOT_MESSAGE);
     }
 
-    const [[clinic], rules, blocks, googleBusyIntervals] = await Promise.all([
+    const [[clinic], rules, blocks, externalBusyIntervals] = await Promise.all([
       this.db
         .select({ timezone: clinics.timezone })
         .from(clinics)
@@ -381,44 +208,32 @@ export class InternalCalendarAdapter implements CalendarPort {
             gt(scheduleBlocks.endsAt, startsAt)
           )
         ),
-      this.googleCalendar
-        ? this.googleCalendar
+      this.externalCalendar
+        ? this.externalCalendar
             .listBusyIntervals(request.clinicId, startsAt.toISOString(), endsAt.toISOString())
             .catch(() => [])
         : Promise.resolve([])
     ]);
 
-    const timezone = clinic?.timezone ?? 'America/Sao_Paulo';
-    const startLocal = DateTime.fromJSDate(startsAt, { zone: 'utc' }).setZone(timezone);
-    const endLocal = DateTime.fromJSDate(endsAt, { zone: 'utc' }).setZone(timezone);
-    const sameLocalDay = startLocal.hasSame(endLocal, 'day');
-    const schemaDow = startLocal.weekday === 7 ? 0 : startLocal.weekday;
-    const startMinutes = startLocal.hour * 60 + startLocal.minute;
-    const endMinutes = endLocal.hour * 60 + endLocal.minute;
+    const timezone = clinic?.timezone ?? DEFAULT_TIMEZONE;
+    const valid = isSlotWithinScheduleAndFree({
+      startsAt,
+      endsAt,
+      timezone,
+      rules: rules.map((r) => ({
+        dayOfWeek: r.dayOfWeek,
+        startTimeLocal: r.startTimeLocal,
+        endTimeLocal: r.endTimeLocal
+      })),
+      blocks: blocks.map((b) => ({
+        startsAtMs: b.startsAt.getTime(),
+        endsAtMs: b.endsAt.getTime()
+      })),
+      externalBusyIntervals
+    });
 
-    const withinAvailability =
-      sameLocalDay &&
-      rules.some((rule) => {
-        if (rule.dayOfWeek !== schemaDow) return false;
-        const [ruleStartH, ruleStartM] = rule.startTimeLocal.split(':').map(Number);
-        const [ruleEndH, ruleEndM] = rule.endTimeLocal.split(':').map(Number);
-        const ruleStartMinutes = ruleStartH * 60 + ruleStartM;
-        const ruleEndMinutes = ruleEndH * 60 + ruleEndM;
-        return startMinutes >= ruleStartMinutes && endMinutes <= ruleEndMinutes;
-      });
-
-    const overlapsBlock = blocks.some(
-      (b) => b.startsAt.getTime() < endsAt.getTime() && b.endsAt.getTime() > startsAt.getTime()
-    );
-
-    const overlapsGoogle = googleBusyIntervals.some(
-      (g) => g.startsAtMs < endsAt.getTime() && g.endsAtMs > startsAt.getTime()
-    );
-
-    if (!withinAvailability || overlapsBlock || overlapsGoogle) {
-      throw new SlotConflictError(
-        'Horário fora do expediente do profissional ou bloqueado. Copie exatamente startsAtIso e endsAtIso retornados por list_available_slots sem alterar o fuso horário.'
-      );
+    if (!valid) {
+      throw new SlotConflictError(INVALID_SLOT_MESSAGE);
     }
 
     const holdExpiresAt = DateTime.utc().plus({ minutes: holdMinutes }).toJSDate();
@@ -506,8 +321,8 @@ export class InternalCalendarAdapter implements CalendarPort {
 
     const dto = await this.toAppointmentDto(updated[0]);
 
-    if (this.googleCalendar) {
-      const googleEventId = await this.googleCalendar.createEventForAppointment({
+    if (this.externalCalendar) {
+      const googleEventId = await this.externalCalendar.createEventForAppointment({
         clinicId: dto.clinicId,
         specialty: dto.specialty,
         patientDisplayName: dto.patientDisplayName,
@@ -563,12 +378,12 @@ export class InternalCalendarAdapter implements CalendarPort {
 
       const dto = await this.toAppointmentDto(updated[0]);
 
-      if (this.googleCalendar) {
+      if (this.externalCalendar) {
         const existingGoogleEventId = updated[0].googleEventId;
         let synced = false;
 
         if (existingGoogleEventId) {
-          synced = await this.googleCalendar.updateEventForAppointment({
+          synced = await this.externalCalendar.updateEventForAppointment({
             clinicId: dto.clinicId,
             googleEventId: existingGoogleEventId,
             specialty: dto.specialty,
@@ -580,7 +395,7 @@ export class InternalCalendarAdapter implements CalendarPort {
         }
 
         if (!synced) {
-          const createdGoogleEventId = await this.googleCalendar.createEventForAppointment({
+          const createdGoogleEventId = await this.externalCalendar.createEventForAppointment({
             clinicId: dto.clinicId,
             specialty: dto.specialty,
             patientDisplayName: dto.patientDisplayName,
@@ -642,8 +457,8 @@ export class InternalCalendarAdapter implements CalendarPort {
     }
 
     const googleEventId = updated[0]?.googleEventId;
-    if (googleEventId && this.googleCalendar) {
-      await this.googleCalendar.deleteEventForAppointment(params.clinicId, googleEventId);
+    if (googleEventId && this.externalCalendar) {
+      await this.externalCalendar.deleteEventForAppointment(params.clinicId, googleEventId);
     }
 
     await this.jobScheduler?.cancelHoldExpiration(params.appointmentId);
@@ -679,8 +494,10 @@ export class InternalCalendarAdapter implements CalendarPort {
   }
 
   private isExclusionConstraintError(error: unknown): boolean {
-    const err = error as { code?: string; cause?: { code?: string }; constraint_name?: string };
-    const pgCode = err?.code ?? err?.cause?.code;
-    return pgCode === '23P01' || err?.constraint_name === 'appointments_no_overlap_active';
+    const err = error as { constraint_name?: string };
+    return (
+      extractPgErrorCode(error) === PgErrorCodes.EXCLUSION_VIOLATION ||
+      err?.constraint_name === 'appointments_no_overlap_active'
+    );
   }
 }

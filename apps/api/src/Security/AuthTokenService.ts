@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { DEFAULT_AUTH_TOKEN_TTL_SECONDS } from '@sorlivia/core';
 import type { AuthUserClaims } from '../Dtos/AuthUserDto.js';
 
 interface TokenPayload extends AuthUserClaims {
@@ -6,22 +7,26 @@ interface TokenPayload extends AuthUserClaims {
   exp: number;
 }
 
-const DEFAULT_TTL_SECONDS = 24 * 60 * 60;
-
 export class AuthTokenService {
   private readonly secret: string;
 
-  constructor(secret?: string) {
+  constructor(secret?: string, nodeEnv?: string) {
+    const env = (nodeEnv ?? process.env.NODE_ENV ?? 'development').trim().toLowerCase();
     const resolved = (
       secret ??
       process.env.AUTH_SECRET ??
       process.env.PII_ENCRYPTION_KEY_HEX ??
-      'sorlivia-dev-auth-secret'
+      ''
     ).trim();
+
+    if (!resolved && env === 'production') {
+      throw new Error('Segredo AUTH_SECRET ausente em produção.');
+    }
+
     this.secret = resolved || 'sorlivia-dev-auth-secret';
   }
 
-  public signToken(claims: AuthUserClaims, ttlSeconds = DEFAULT_TTL_SECONDS): string {
+  public signToken(claims: AuthUserClaims, ttlSeconds = DEFAULT_AUTH_TOKEN_TTL_SECONDS): string {
     const nowSec = Math.floor(Date.now() / 1000);
     const payload: TokenPayload = {
       ...claims,

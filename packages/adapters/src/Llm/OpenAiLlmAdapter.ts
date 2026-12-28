@@ -1,5 +1,14 @@
-import { CfoOutputGuardrail, type ConversationState, type LlmPort } from '@sorlivia/core';
+import {
+  CfoOutputGuardrail,
+  DEFAULT_TIMEZONE,
+  type ConversationState,
+  type ConversationTurnInput,
+  type ConversationTurnOutput,
+  type LlmPort
+} from '@sorlivia/core';
 import { DateTime } from 'luxon';
+
+export type { ConversationTurnInput, ConversationTurnOutput };
 
 export interface OpenAiToolDefinition {
   name: string;
@@ -12,30 +21,6 @@ export interface OpenAiLlmConfig {
   model?: string;
   fetchFn?: typeof fetch;
   cfoGuardrail?: CfoOutputGuardrail;
-}
-
-export interface ConversationTurnInput {
-  clinicId: string;
-  clinicName: string;
-  croResponsible: string;
-  evaluationServicePriceCents?: number | null;
-  timezone: string;
-  professionalsSummary: string;
-  servicesPricingSummary?: string;
-  activePatientAppointmentsSummary?: string;
-  patientFullName?: string | null;
-  state: ConversationState;
-  conversationHistory: Array<{ role: 'patient' | 'assistant'; content: string }>;
-  latestPatientMessage: string;
-  onToolCall?: (toolName: string, args: Record<string, unknown>) => Promise<string>;
-}
-
-export interface ConversationTurnOutput {
-  replyText: string;
-  suggestedNextState?: ConversationState;
-  handoffRequested?: boolean;
-  handoffReason?: string;
-  guardrailBlocked?: boolean;
 }
 
 interface OpenAiChatResponse {
@@ -131,7 +116,7 @@ const DEFAULT_TOOLS = [
     function: {
       name: 'request_human_handoff',
       description:
-        'Transfere para a recepção humana quando houver negociação fora da tabela, dúvida clínica complexa ou falta de horários.',
+        'Transfere imediatamente para a recepção humana quando o paciente relatar dor forte/muita dor, urgência clínica ou emergência (sem listar horários normais), ou quando houver negociação fora da tabela, dúvida clínica complexa ou falta de horários.',
       parameters: {
         type: 'object',
         required: ['reason'],
@@ -178,7 +163,7 @@ export class OpenAiLlmAdapter implements LlmPort {
         params.evaluationPriceCents > 0
           ? `- Avaliação Geral: a partir de R$ ${(params.evaluationPriceCents / 100).toFixed(2).replace('.', ',')}`
           : undefined,
-      timezone: 'America/Sao_Paulo',
+      timezone: DEFAULT_TIMEZONE,
       professionalsSummary: 'Equipe cadastrada na clínica.',
       state: params.state,
       conversationHistory: params.conversationHistory,
@@ -225,9 +210,9 @@ export class OpenAiLlmAdapter implements LlmPort {
       `Agendamentos e pré-reservas (HOLD) ativos deste paciente na clínica:\n${activeAppointmentsSection}`,
       'REGRAS ÉTICAS OBRIGATÓRIAS (CFO + LGPD):',
       '1. NUNCA ofereça "avaliação grátis", "consulta gratuita" ou "orçamento grátis". Se o paciente pedir avaliação grátis, explique com acolhimento e transparência que seguimos as normas do Conselho Federal de Odontologia (CFO) e realizamos consulta de avaliação particular (informando o valor a partir do catálogo acima quando cadastrado).',
-      '2. NUNCA dê diagnóstico clínico, interprete sintomas ou recomende medicamentos.',
+      '2. NUNCA dê diagnóstico clínico, interprete sintomas ou recomende medicamentos. Se o paciente relatar dor forte/muita dor, urgência clínica ou emergência que chegue até você, chame request_human_handoff imediatamente e NÃO liste horários normais de avaliação.',
       '3. Fale como uma recepcionista brasileira simpática, acolhedora e natural no WhatsApp, de forma objetiva em português do Brasil (máx. 3 parágrafos curtos), usando expressões naturais como "Olá! Tudo bem? Como posso te ajudar hoje?". NUNCA use expressões robotizadas ou traduzidas literalmente do inglês como "assisti-lo", "como posso assisti-lo", "assisti-la" ou "em que posso servi-lo".',
-      `4. Para agendar, use sempre a ferramenta list_available_slots, ofereça 2 ou 3 opções claras (distribuídas entre manhã e tarde quando disponíveis), use create_hold quando o paciente escolher e confirme com confirm_hold. COPIE exatamente startsAtIso e endsAtIso retornados por list_available_slots, sem somar ou subtrair horas de fuso horário; confirme ao paciente usando exatamente o campo localDateTime retornado por confirm_hold. Todos os horários falados ao paciente devem usar SEMPRE o horário local da clínica (campo localLabel / fuso ${input.timezone}), NUNCA UTC. Quando o paciente pedir um dia específico (ex.: "dia 30 às 16h"), passe SEMPRE date: "YYYY-MM-DD" em list_available_slots; se não houver o minuto exato pedido (ex.: grade de 45 min tem 15:30 e 16:15 em vez de 16:00), ofereça os horários mais próximos disponíveis naquele mesmo dia e período. Se não houver nenhuma vaga no dia exato pedido, informe isso com acolhimento e JÁ ofereça proativamente os próximos dias e horários reais disponíveis retornados por list_available_slots.`,
+      `4. Para agendar, use sempre a ferramenta list_available_slots, ofereça 2 ou 3 opções claras (distribuídas entre manhã e tarde quando disponíveis), use create_hold quando o paciente escolher e confirme com confirm_hold. COPIE exatamente startsAtIso e endsAtIso retornados por list_available_slots, sem somar ou subtrair horas de fuso horário; confirme ao paciente usando exatamente o campo localDateTime retornado por confirm_hold. Todos os horários falados ao paciente devem usar SEMPRE o horário local da clínica (campo localLabel / fuso ${input.timezone}), NUNCA UTC. Quando o paciente pedir um dia específico (ex.: "dia 30 às 16h"), passe SEMPRE date: "YYYY-MM-DD" em list_available_slots, considerando viradas de mês e ano em relação à data atual (ex.: em 28/12/2026, "dia 4" ou "04/01" corresponde a "2027-01-04", nunca a uma data no passado); se não houver o minuto exato pedido (ex.: grade de 45 min tem 15:30 e 16:15 em vez de 16:00), ofereça os horários mais próximos disponíveis naquele mesmo dia e período. Se não houver nenhuma vaga no dia exato pedido, informe isso com acolhimento e JÁ ofereça proativamente os próximos dias e horários reais disponíveis retornados por list_available_slots.`,
       '5. Só peça nome completo para agendar quando ainda não souber; nunca peça CPF ou ficha clínica. Se o nome completo do paciente JÁ estiver cadastrado acima (ou já tiver sido informado na conversa), NÃO peça o nome novamente após create_hold — pergunte apenas se pode confirmar o horário escolhido (ou chame create_hold e confirm_hold assim que o paciente confirmar o horário, usando o nome já conhecido).',
       '6. PRÉ-RESERVA (HOLD) ATIVA: Quando o paciente já possuir um HOLD ativo listado acima e informar o nome completo (ou confirmar o horário), chame obrigatoriamente confirm_hold usando o appointmentId existente. NUNCA chame create_hold novamente para o mesmo horário.',
       '7. ESPECIALIDADE DO AGENDAMENTO: No campo specialty de create_hold, use sempre o motivo real relatado pelo paciente. Use "Avaliação Geral" (ou "Avaliação Clínica") para queixas gerais, dor de dente ou rotina; só use "Estética", "Lentes de Contato Dental", "Clareamento" ou "Implantes" quando o paciente mencionar esse procedimento específico.',

@@ -1,9 +1,13 @@
 import 'dotenv/config';
 import { createSorliviaRuntime } from '@sorlivia/adapters';
+import { DEFAULT_TIMEZONE, GOOGLE_SYNC_INTERVAL_MS } from '@sorlivia/core';
 import { createDbClient } from '@sorlivia/db';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
-import { AiAutoReleaseProcessor } from './Jobs/AiAutoReleaseProcessor.js';
+import {
+  AiAutoReleaseProcessor,
+  parseAutoReleaseHours
+} from './Jobs/AiAutoReleaseProcessor.js';
 import { DailyBackupProcessor } from './Jobs/DailyBackupProcessor.js';
 import { GoogleCalendarSyncProcessor } from './Jobs/GoogleCalendarSyncProcessor.js';
 import { HoldExpirationProcessor } from './Jobs/HoldExpirationProcessor.js';
@@ -33,7 +37,7 @@ async function main() {
 
   await backupQueue.upsertJobScheduler(
     'sorlivia-daily-pg-dump',
-    { pattern: '0 3 * * *', tz: process.env.DEFAULT_TIMEZONE ?? 'America/Sao_Paulo' },
+    { pattern: '0 3 * * *', tz: process.env.DEFAULT_TIMEZONE ?? DEFAULT_TIMEZONE },
     { name: 'daily-encrypted-backup', data: {} }
   );
 
@@ -45,7 +49,7 @@ async function main() {
 
   await googleSyncQueue.upsertJobScheduler(
     'sorlivia-google-calendar-sync-5m',
-    { every: 5 * 60 * 1000 },
+    { every: GOOGLE_SYNC_INTERVAL_MS },
     { name: 'google-calendar-sync', data: {} }
   );
 
@@ -58,7 +62,9 @@ async function main() {
     whatsappProvider: runtime?.whatsappProvider
   });
   const backupProcessor = new DailyBackupProcessor();
-  const autoReleaseProcessor = new AiAutoReleaseProcessor(dbHandle?.db ?? null);
+  const autoReleaseProcessor = new AiAutoReleaseProcessor(dbHandle?.db ?? null, {
+    inactivityHours: parseAutoReleaseHours(process.env.AI_AUTO_RELEASE_HOURS)
+  });
   const googleSyncProcessor = new GoogleCalendarSyncProcessor(
     dbHandle?.db ?? null,
     runtime?.googleCalendar ?? null

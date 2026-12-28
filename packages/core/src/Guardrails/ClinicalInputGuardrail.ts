@@ -2,11 +2,19 @@ import type { GuardrailResultDto } from '../Dtos/GuardrailResultDto.js';
 import type { IncomingMessageDto } from '../Dtos/IncomingMessageDto.js';
 
 const URGENCY_P0_PATTERNS: RegExp[] = [
-  /\bdor\s+(?:muito\s+)?(?:forte|insuport[aá]vel|aguda|latejante)\b/i,
+  /\b(?:muit(?:a|[ií]ssima)\s+dor|morrendo\s+de\s+dor)\b/i,
+  /\bn[aã]o\s+aguento(?:\s+mais)?(?:\s+de)?\s+dor\b/i,
+  /\bn[aã]o\s+consigo\s+dormir\s+(?:de|com)\s+dor\b/i,
+  /\bdor\s+(?:(?:de\s+dente|na\s+gengiva|no\s+siso|no\s+rosto|na\s+boca)\s+)?(?:muito\s+)?(?:forte|intensa|insuport[aá]vel|aguda|latejante|horr[ií]vel|terr[ií]vel|absurda|extrema|demais|que\s+n[aã]o\s+passa)\b/i,
+  /\b(?:doendo|d[oó]i)\s+(?:muito|demais|horrores|bastante)\b/i,
+  /\blatejando\b/i,
+  /\b(?:urg[eê]ncia|emerg[eê]ncia|urgente|pronto[- ]?atendimento)\b/i,
   /\bsangra(?:ndo|mento)\s+(?:muito|bastante|sem\s+parar)?/i,
-  /\bincha[cç]o\s+(?:no\s+rosto|facial|na\s+bochecha|grande)\b/i,
-  /\brosto\s+inchado\b/i,
-  /\b(?:quebrei|quebrou)\s+o\s+dente\b/i,
+  /\bhemorragia\b/i,
+  /\bincha[cç]o\b/i,
+  /\b(?:rosto|bochecha|gengiva|boca|mand[ií]bula)\s+inchad[ao]\b/i,
+  /\b(?:abscesso|pus)\b/i,
+  /\b(?:quebrei|quebrou|bati)\s+o\s+dente\b/i,
   /\bdente\s+(?:quebrado|caiu|arrancado)\b/i,
   /\bfebre\b.*\b(?:dente|gengiva|cirurgia|extra[cç][aã]o|implante)\b/i,
   /\bp[oó]s[- ]?operat[oó]rio\b.*\b(?:dor|sangr|incha|febre)\b/i
@@ -19,8 +27,9 @@ const OPT_OUT_PATTERNS: RegExp[] = [
 ];
 
 const HUMAN_REQUEST_P1_PATTERNS: RegExp[] = [
-  /\bfalar\s+com\s+(?:um\s+)?(?:humano|atendente|recep[cç][aã]o|pessoa)\b/i,
-  /\bpassa\s+para\s+(?:a\s+)?recep[cç][aã]o\b/i
+  /\bfalar\s+com\s+(?:(?:um|uma|a|o)\s+)?(?:humano|atendente|recep[cç][aã]o|pessoa|algu[eé]m|secret[aá]ria)\b/i,
+  /\batendimento\s+humano\b/i,
+  /\b(?:passa|transfere|encaminha)\s+para\s+(?:(?:a|um|uma)\s+)?(?:recep[cç][aã]o|atendente|equipe)\b/i
 ];
 
 export class ClinicalInputGuardrail {

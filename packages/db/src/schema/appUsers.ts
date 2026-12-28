@@ -1,7 +1,8 @@
+import type { AppUserRole } from '@sorlivia/core';
 import { boolean, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import { clinics } from './clinics.js';
 
-export type AppUserRole = 'SORLIVIA_ADMIN' | 'CLINIC_MANAGER';
+export type { AppUserRole };
 
 export const appUsers = pgTable('app_users', {
   id: uuid('id').defaultRandom().primaryKey(),

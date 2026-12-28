@@ -1,18 +1,20 @@
 import crypto from 'node:crypto';
+import { PhoneNumber } from '@sorlivia/core';
+import { AesGcmCipherService } from './AesGcmCipherService.js';
 
 export class PhoneCryptoService {
-  private readonly key: Buffer;
+  private readonly cipher: AesGcmCipherService;
 
-  constructor(hexKey?: string) {
-    const normalized =
-      hexKey && /^[0-9a-fA-F]{64}$/.test(hexKey)
-        ? hexKey
-        : crypto.createHash('sha256').update('sorlivia-dev-fallback-key').digest('hex');
-    this.key = Buffer.from(normalized, 'hex');
+  constructor(hexKey?: string, nodeEnv?: string) {
+    this.cipher = new AesGcmCipherService({
+      hexKey,
+      nodeEnv,
+      envVarName: 'PII_ENCRYPTION_KEY_HEX'
+    });
   }
 
   public normalizePhone(rawPhone: string): string {
-    return rawPhone.replace(/\D/g, '');
+    return PhoneNumber.normalize(rawPhone);
   }
 
   public hashPhone(clinicId: string, rawPhone: string): string {
@@ -21,30 +23,10 @@ export class PhoneCryptoService {
   }
 
   public encryptPhone(rawPhone: string): string {
-    const normalized = this.normalizePhone(rawPhone);
-    const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv('aes-256-gcm', this.key, iv);
-    const encrypted = Buffer.concat([cipher.update(normalized, 'utf8'), cipher.final()]);
-    const authTag = cipher.getAuthTag();
-    return `${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
+    return this.cipher.encrypt(this.normalizePhone(rawPhone));
   }
 
   public decryptPhone(ciphertext: string): string {
-    const parts = ciphertext.split(':');
-    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
-      throw new Error('Formato de telefone criptografado inválido.');
-    }
-    const [ivHex, authTagHex, encryptedHex] = parts;
-    const decipher = crypto.createDecipheriv(
-      'aes-256-gcm',
-      this.key,
-      Buffer.from(ivHex, 'hex')
-    );
-    decipher.setAuthTag(Buffer.from(authTagHex, 'hex'));
-    const decrypted = Buffer.concat([
-      decipher.update(Buffer.from(encryptedHex, 'hex')),
-      decipher.final()
-    ]);
-    return decrypted.toString('utf8');
+    return this.cipher.decrypt(ciphertext, 'Formato de telefone criptografado inválido.');
   }
 }

@@ -1,9 +1,7 @@
-export class PanelError extends Error {
-  public readonly statusCode: number;
+import { AppError } from '@sorlivia/core';
 
-  constructor(message: string, statusCode = 400) {
-    super(message);
-    this.name = 'PanelError';
-    this.statusCode = statusCode;
+export class PanelError extends AppError {
+  constructor(message: string, statusCode = 400, code = 'PANEL_ERROR') {
+    super(message, statusCode, code);
   }
 }
